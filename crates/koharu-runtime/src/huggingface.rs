@@ -92,11 +92,13 @@ impl Repository {
     /// directory, or it holds no such file.
     ///
     /// Names like `config.json` and `model.safetensors` are shared by every
-    /// repository in a Hugging Face cache, so a search that takes the first
-    /// hit in the whole directory picks another model's file. The pinned
+    /// repository in a Hugging Face cache, so a search of the whole
+    /// directory picks another model's file — even when only one such file
+    /// exists, as a cache holding one other model shows. The pinned
     /// snapshot is tried first, then the repository's own folder, then the
-    /// whole directory, and a folder is used only when it holds exactly one
-    /// file of the name; anything ambiguous falls through to the store.
+    /// directory outside every repository folder, for files placed there
+    /// loose; a folder is used only when it holds exactly one file of the
+    /// name, and anything else falls through to the store.
     fn find_local(&self, name: &str) -> Option<PathBuf> {
         let root = local_root()?;
         let file_name = Path::new(name).file_name()?;
@@ -106,7 +108,8 @@ impl Repository {
         if is_real_file(&pinned) {
             return Some(pinned);
         }
-        unique_named(&repo_folder, file_name).or_else(|| unique_named(&root, file_name))
+        unique_named(&repo_folder, file_name, false)
+            .or_else(|| unique_named(&root, file_name, true))
     }
 
     /// Fetches `name` into `folder` through the Hub's client and returns where
@@ -209,10 +212,13 @@ fn local_root() -> Option<PathBuf> {
 /// a Hugging Face cache keeps its files as symlinks into `blobs`, which is
 /// skipped along with hidden folders; none past six folders deep, and none
 /// when more than one file matches, as the first hit in directory order is
-/// no more likely to be the right one than any other.
-fn unique_named(folder: &Path, file_name: &OsStr) -> Option<PathBuf> {
+/// no more likely to be the right one than any other. With
+/// `skip_repo_folders`, a folder named for a repository — `models--…` or
+/// `datasets--…` — is not entered, so a search of the whole directory
+/// never takes another repository's file.
+fn unique_named(folder: &Path, file_name: &OsStr, skip_repo_folders: bool) -> Option<PathBuf> {
     let mut found = Vec::new();
-    collect_named(folder, file_name, 0, &mut found);
+    collect_named(folder, file_name, 0, &mut found, skip_repo_folders);
     if found.len() == 1 {
         found.into_iter().next()
     } else {
@@ -220,7 +226,13 @@ fn unique_named(folder: &Path, file_name: &OsStr) -> Option<PathBuf> {
     }
 }
 
-fn collect_named(folder: &Path, file_name: &OsStr, depth: usize, found: &mut Vec<PathBuf>) {
+fn collect_named(
+    folder: &Path,
+    file_name: &OsStr,
+    depth: usize,
+    found: &mut Vec<PathBuf>,
+    skip_repo_folders: bool,
+) {
     if depth > 6 || found.len() > 1 {
         return;
     }
@@ -236,11 +248,14 @@ fn collect_named(folder: &Path, file_name: &OsStr, depth: usize, found: &mut Vec
                 return;
             }
         }
+        let dir_name = entry.file_name().to_string_lossy().into_owned();
         if entry.file_type().is_ok_and(|kind| kind.is_dir())
-            && entry.file_name() != "blobs"
-            && !entry.file_name().to_string_lossy().starts_with('.')
+            && dir_name != "blobs"
+            && !dir_name.starts_with('.')
+            && !(skip_repo_folders
+                && (dir_name.starts_with("models--") || dir_name.starts_with("datasets--")))
         {
-            collect_named(&path, file_name, depth + 1, found);
+            collect_named(&path, file_name, depth + 1, found, skip_repo_folders);
         }
     }
 }
@@ -328,6 +343,34 @@ mod tests {
         assert_eq!(
             repo.find_local("vae/model.safetensors"),
             Some(pinned.join("model.safetensors"))
+        );
+        unsafe { std::env::remove_var("KOHARU_MODELS_DIR") };
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn find_local_never_picks_the_only_other_repositorys_weights() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        const COMMIT: &str = "68077eb09401a46e548190ff2786bd405113ea8b";
+        let root = unique_dir("other-only");
+        // The only `model.safetensors` in the directory belongs to another
+        // model: uniqueness alone must not make it this repository's.
+        let other = root
+            .join("models--unsloth--bge-small-en-v1.5")
+            .join("snapshots")
+            .join("7382f1122c10708a1faa0bbe548674a14b1ffe7e");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("model.safetensors"), b"embedding weights").unwrap();
+        unsafe { std::env::set_var("KOHARU_MODELS_DIR", &root) };
+        let repo = Repository::model("mayocream/koharu-layout-highres", COMMIT);
+        assert_eq!(repo.find_local("model.safetensors"), None);
+        // A file placed loose, outside every repository folder, is used.
+        let loose = root.join("my-downloads");
+        fs::create_dir_all(&loose).unwrap();
+        fs::write(loose.join("model.safetensors"), b"weights").unwrap();
+        assert_eq!(
+            repo.find_local("model.safetensors"),
+            Some(loose.join("model.safetensors"))
         );
         unsafe { std::env::remove_var("KOHARU_MODELS_DIR") };
         let _ = fs::remove_dir_all(&root);
