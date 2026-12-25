@@ -90,18 +90,23 @@ impl Repository {
     /// A file the user already has, by its name, in their models directory,
     /// such as Unsloth's Hugging Face cache; none when they set no
     /// directory, or it holds no such file.
+    ///
+    /// Names like `config.json` and `model.safetensors` are shared by every
+    /// repository in a Hugging Face cache, so a search that takes the first
+    /// hit in the whole directory picks another model's file. The pinned
+    /// snapshot is tried first, then the repository's own folder, then the
+    /// whole directory, and a folder is used only when it holds exactly one
+    /// file of the name; anything ambiguous falls through to the store.
     fn find_local(&self, name: &str) -> Option<PathBuf> {
         let root = local_root()?;
         let file_name = Path::new(name).file_name()?;
-        // The repository's own folder first, as a Hugging Face cache keeps
-        // one, then the whole directory.
-        let repo_folder = root.join(format!("models--{}", self.id.replace(['/', '\\'], "--")));
-        for folder in [repo_folder, root] {
-            if let Some(found) = find_named(&folder, file_name, 0) {
-                return Some(found);
-            }
+        let repo_folder =
+            root.join(format!("{}--{}", self.kind.plural(), self.id.replace(['/', '\\'], "--")));
+        let pinned = repo_folder.join("snapshots").join(self.commit).join(name);
+        if is_real_file(&pinned) {
+            return Some(pinned);
         }
-        None
+        unique_named(&repo_folder, file_name).or_else(|| unique_named(&root, file_name))
     }
 
     /// Fetches `name` into `folder` through the Hub's client and returns where
@@ -200,29 +205,44 @@ fn local_root() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// The first file named `file_name` under `folder`, following symlinks, as
+/// The only file named `file_name` under `folder`, following symlinks, as
 /// a Hugging Face cache keeps its files as symlinks into `blobs`, which is
-/// skipped along with hidden folders; none past six folders deep.
-fn find_named(folder: &Path, file_name: &OsStr, depth: usize) -> Option<PathBuf> {
-    if depth > 6 {
-        return None;
+/// skipped along with hidden folders; none past six folders deep, and none
+/// when more than one file matches, as the first hit in directory order is
+/// no more likely to be the right one than any other.
+fn unique_named(folder: &Path, file_name: &OsStr) -> Option<PathBuf> {
+    let mut found = Vec::new();
+    collect_named(folder, file_name, 0, &mut found);
+    if found.len() == 1 {
+        found.into_iter().next()
+    } else {
+        None
     }
-    for entry in fs_err::read_dir(folder).ok()? {
+}
+
+fn collect_named(folder: &Path, file_name: &OsStr, depth: usize, found: &mut Vec<PathBuf>) {
+    if depth > 6 || found.len() > 1 {
+        return;
+    }
+    let Ok(entries) = fs_err::read_dir(folder) else {
+        return;
+    };
+    for entry in entries {
         let Ok(entry) = entry else { continue };
         let path = entry.path();
         if entry.file_name() == file_name && is_real_file(&path) {
-            return Some(path);
+            found.push(path.clone());
+            if found.len() > 1 {
+                return;
+            }
         }
         if entry.file_type().is_ok_and(|kind| kind.is_dir())
             && entry.file_name() != "blobs"
             && !entry.file_name().to_string_lossy().starts_with('.')
         {
-            if let Some(found) = find_named(&path, file_name, depth + 1) {
-                return Some(found);
-            }
+            collect_named(&path, file_name, depth + 1, found);
         }
     }
-    None
 }
 
 /// A file that holds bytes, following symlinks; a zero-byte one is an
@@ -236,6 +256,9 @@ mod tests {
     use super::*;
     use std::fs;
 
+    // Both tests set KOHARU_MODELS_DIR, so they must not run at once.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn unique_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir()
             .join(format!("koharu-models-test-{tag}-{}", std::process::id()));
@@ -246,6 +269,7 @@ mod tests {
 
     #[test]
     fn find_local_finds_a_hub_cache_file() {
+        let _guard = ENV_LOCK.lock().unwrap();
         let root = unique_dir("hub");
         let snapshot = root
             .join("models--unsloth--Muse-Glimmer-1.5-30B-GGUF")
@@ -265,6 +289,46 @@ mod tests {
             Some(snapshot.join("Muse-Glimmer-1.5-30B-UD-IQ4_XS.gguf"))
         );
         assert_eq!(repo.find_local("mmproj-Muse-Glimmer-1.5-30B-BF16.gguf"), None);
+        unsafe { std::env::remove_var("KOHARU_MODELS_DIR") };
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn find_local_never_picks_another_repositorys_config() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        const COMMIT: &str = "68077eb09401a46e548190ff2786bd405113ea8b";
+        let root = unique_dir("ambiguous");
+        // Two other models' configs, as a Hugging Face cache holds many.
+        for other in ["models--MiniMaxAI--MiniMax-Music3", "models--unsloth--bge-small-en-v1.5"] {
+            let snapshot = root.join(other).join("snapshots").join("abc");
+            fs::create_dir_all(&snapshot).unwrap();
+            fs::write(snapshot.join("config.json"), b"{}").unwrap();
+        }
+        unsafe { std::env::set_var("KOHARU_MODELS_DIR", &root) };
+        let repo = Repository::model("mayocream/koharu-layout-highres", COMMIT);
+        // Ambiguous in the whole directory: fall through to the store.
+        assert_eq!(repo.find_local("config.json"), None);
+        // The repository's own folder, unambiguously, is used.
+        let own = root
+            .join("models--mayocream--koharu-layout-highres")
+            .join("snapshots")
+            .join("abc");
+        fs::create_dir_all(&own).unwrap();
+        fs::write(own.join("config.json"), b"{}").unwrap();
+        assert_eq!(repo.find_local("config.json"), Some(own.join("config.json")));
+        // The pinned snapshot wins over any other snapshot of the repo,
+        // and keeps a subpath.
+        let pinned = root
+            .join("models--mayocream--koharu-layout-highres")
+            .join("snapshots")
+            .join(COMMIT)
+            .join("vae");
+        fs::create_dir_all(&pinned).unwrap();
+        fs::write(pinned.join("model.safetensors"), b"weights").unwrap();
+        assert_eq!(
+            repo.find_local("vae/model.safetensors"),
+            Some(pinned.join("model.safetensors"))
+        );
         unsafe { std::env::remove_var("KOHARU_MODELS_DIR") };
         let _ = fs::remove_dir_all(&root);
     }
