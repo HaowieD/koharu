@@ -24,6 +24,8 @@ pub(crate) struct Run {
     pub(super) session: Arc<Mutex<Session>>,
     pub(super) project: ProjectId,
     pub(super) config: Arc<PipelineConfig>,
+    /// The run's pages in order, for a translation's chapter context.
+    pub(super) pages: Vec<PageId>,
     pub(super) area: Option<Arc<AreaWork>>,
     pub(super) graph: StableDiGraph<Job, ()>,
     pub(super) cancel: CancellationToken,
@@ -149,6 +151,17 @@ impl Run {
     ) -> Self {
         let mut graph = StableDiGraph::new();
         let mut translated = None;
+        // With chapter context on, a page's translation waits for every
+        // page's recognition, so the first page can summarize the chapter
+        // before any page translates; a run on blocks reads only its blocks,
+        // so it keeps the page-by-page edges.
+        let chapter_context = config.translator.chapter_context
+            && stages.contains(&Stage::Recognize)
+            && stages.contains(&Stage::Translate)
+            && plan.mode == Mode::Batch;
+        let mut recognize_jobs = Vec::new();
+        let mut translate_jobs = Vec::new();
+        let pages: Vec<PageId> = plan.pages.iter().map(|(page, _)| *page).collect();
         for (index, (page, blocks)) in plan.pages.into_iter().enumerate() {
             let jobs: BTreeMap<Stage, NodeIndex> = stages
                 .iter()
@@ -169,11 +182,24 @@ impl Run {
                 }
             }
             if let Some(&translate) = jobs.get(&Stage::Translate) {
-                if let Some(&recognize) = jobs.get(&Stage::Recognize) {
+                if let Some(&recognize) = jobs.get(&Stage::Recognize)
+                    && !chapter_context
+                {
                     graph.add_edge(recognize, translate, ());
                 }
                 if let Some(before) = translated.replace(translate) {
                     graph.add_edge(before, translate, ());
+                }
+                translate_jobs.push(translate);
+            }
+            if let Some(&recognize) = jobs.get(&Stage::Recognize) {
+                recognize_jobs.push(recognize);
+            }
+        }
+        if chapter_context {
+            for &recognize in &recognize_jobs {
+                for &translate in &translate_jobs {
+                    graph.add_edge(recognize, translate, ());
                 }
             }
         }
@@ -183,6 +209,7 @@ impl Run {
             session,
             project,
             config: Arc::new(config),
+            pages,
             area: plan.area,
             graph,
             cancel: CancellationToken::new(),
@@ -306,6 +333,30 @@ mod tests {
         assert_eq!(ready(&run), [(0, Stage::Translate)]);
         finish(&mut run, 0, Stage::Translate);
         assert_eq!(ready(&run), [(1, Stage::Translate)]);
+        Ok(())
+    }
+    #[test]
+    fn chapter_context_waits_for_every_recognition_before_any_translation() -> anyhow::Result<()> {
+        let (_dir, session, ..) = project()?;
+        let project = session.project();
+        let stages = stages(&[Stage::Recognize, Stage::Translate]);
+        let mut config = PipelineConfig::default();
+        config.translator.chapter_context = true;
+        let plan = Plan::new(&project, &Target::Project, &stages)?;
+        let mut run = Run::new(
+            RunId(0),
+            Arc::new(Mutex::new(session)),
+            project.id(),
+            config,
+            plan,
+            &stages,
+        );
+        // Both pages are recognized before either translates.
+        assert_eq!(ready(&run), [(0, Stage::Recognize), (1, Stage::Recognize)]);
+        finish(&mut run, 0, Stage::Recognize);
+        assert_eq!(ready(&run), [(1, Stage::Recognize)]);
+        finish(&mut run, 1, Stage::Recognize);
+        assert_eq!(ready(&run), [(0, Stage::Translate)]);
         Ok(())
     }
 }

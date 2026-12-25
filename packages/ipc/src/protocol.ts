@@ -1518,6 +1518,20 @@ export type TranslatorConfig = {
    *  can't stop reasoning.
    */
   reasoning?: string | null
+  /**
+   *  Whether the chapter is summarized in its source language before its
+   *  pages are translated, so each page's turn reads the whole chapter's
+   *  plot and names first; the summary is kept in the project's
+   *  conversation and re-made when the source text changes.
+   */
+  chapter_context?: boolean
+  /**
+   *  The model that writes the chapter summary, as a `vendor/model`
+   *  reference; the translator's model when unset. A general model
+   *  summarizes better than a translation specialist, so a run may name
+   *  one here.
+   */
+  chapter_context_model?: string | null
 }
 
 /**  The text being typed into, as the host shows it. */

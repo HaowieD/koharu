@@ -7,6 +7,7 @@
 //! as a copyright line or a "!?", is in the target's script already, so it
 //! keeps its own lettering.
 
+mod context;
 mod conversation;
 mod model;
 mod placement;
@@ -60,6 +61,17 @@ pub struct TranslatorConfig {
     #[serde(with = "koharu_llm::reasoning")]
     #[specta(type = Option<String>)]
     pub reasoning: Option<Reasoning>,
+    /// Whether the chapter is summarized in its source language before its
+    /// pages are translated, so each page's turn reads the whole chapter's
+    /// plot and names first; the summary is kept in the project's
+    /// conversation and re-made when the source text changes.
+    pub chapter_context: bool,
+    /// The model that writes the chapter summary, as a `vendor/model`
+    /// reference; the translator's model when unset. A general model
+    /// summarizes better than a translation specialist, so a run may name
+    /// one here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapter_context_model: Option<String>,
 }
 
 impl Default for TranslatorConfig {
@@ -73,6 +85,8 @@ impl Default for TranslatorConfig {
             instructions: String::new(),
             vision: false,
             reasoning: None,
+            chapter_context: false,
+            chapter_context_model: None,
         }
     }
 }
@@ -80,20 +94,37 @@ impl Default for TranslatorConfig {
 /// The system prompt: Index-Translate's structured-data template in English,
 /// as bilibili/Index-Translate's `docs/prompts.md` gives it
 /// (93ac63774d1c6939aec05e6f0f191bf90f225365, Apache-2.0), for the JSON the
-/// answer is parsed by; then the user's instructions as they wrote them,
-/// whatever their form.
-fn system(config: &TranslatorConfig) -> Result<String> {
+/// answer is parsed by; then the chapter's summary in its source language
+/// when one was read, which the model uses for names, plot and terminology
+/// only; then the user's instructions as they wrote them, whatever their
+/// form.
+fn system(config: &TranslatorConfig, chapter_context: Option<&str>) -> Result<String> {
     let template = formatdoc! {"
         Translate the manga text in each message into {target}. Each message is a page's texts as a JSON object, numbered in reading order: translate only the values, and never alter the structure or the keys. Output only the translated JSON, without any explanation.",
         target = name(&config.target)?,
     };
+    let mut prompt = template;
+    if let Some(summary) = chapter_context
+        .map(str::trim)
+        .filter(|summary| !summary.is_empty())
+    {
+        prompt = formatdoc! {"
+            {prompt}
+
+            Chapter context, in the source language. Use it only to keep names, plot and terminology consistent with the rest of the chapter; do not translate it, and do not include it in your output:
+
+            {summary}",
+            prompt = prompt,
+            summary = summary,
+        };
+    }
     Ok(match config.instructions.trim() {
-        "" => template,
+        "" => prompt,
         instructions => formatdoc! {"
-            {template}
+            {prompt}
 
             {instructions}",
-            template = template,
+            prompt = prompt,
             instructions = instructions,
         },
     })
@@ -118,6 +149,7 @@ struct Page {
 pub(crate) async fn translate(
     task: &Task,
     config: &PipelineConfig,
+    pages: &[PageId],
     mut conversation: OwnedMutexGuard<Conversation>,
 ) -> Result<()> {
     let member = &task.members[0];
@@ -132,6 +164,11 @@ pub(crate) async fn translate(
         return Ok(());
     };
     let conversation = &mut *conversation;
+    // With chapter context on, the first page reads the whole chapter's
+    // source text and summarizes it in its source language, so this page's
+    // turn and every page after it translate with the plot in hand; later
+    // pages reuse the summary the conversation keeps.
+    let chapter_context = context::ensure(task, config, pages, member, conversation).await?;
     let model = match key(Stage::Translate, config) {
         // A local model loads on the GPU thread, which only hands it over:
         // its engine runs on a thread of its own, so the turn waits off the
@@ -149,7 +186,7 @@ pub(crate) async fn translate(
             conversation.hosted(&translator).await?
         }
     };
-    let system = system(&translator)?;
+    let system = system(&translator, chapter_context.as_deref())?;
     let turn = Turn::new(
         system,
         target_lang(&translator.target),
@@ -427,8 +464,27 @@ mod tests {
     }
 
     #[test]
+    fn chapter_context_comes_before_the_instructions() {
+        let config = TranslatorConfig {
+            instructions: "Keep honorifics.".to_owned(),
+            ..Default::default()
+        };
+        let prompt = system(&config, Some("  A hero meets a cat.  ")).expect("English names it");
+        let context_at = prompt.find("Chapter context").expect("the context");
+        let instructions_at = prompt.find("Keep honorifics.").expect("the instructions");
+        assert!(context_at < instructions_at);
+        assert!(prompt.contains("A hero meets a cat."));
+        assert!(!prompt.contains("  A hero meets a cat.  "));
+        assert!(
+            !system(&config, Some("  "))
+                .expect("English names it")
+                .contains("Chapter context")
+        );
+    }
+
+    #[test]
     fn instructions_follow_the_whole_template() {
-        let template = system(&TranslatorConfig::default()).expect("English names it");
+        let template = system(&TranslatorConfig::default(), None).expect("English names it");
         let config = TranslatorConfig {
             instructions: indoc! {"
 
@@ -441,7 +497,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            system(&config).expect("English names it"),
+            system(&config, None).expect("English names it"),
             formatdoc! {"
                 {template}
 

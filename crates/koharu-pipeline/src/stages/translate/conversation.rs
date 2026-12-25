@@ -12,7 +12,7 @@ use koharu_llm::rig::{
 use koharu_scene::{PageId, Project, ProjectId};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
-use super::{TranslatorConfig, model, turn};
+use super::{TranslatorConfig, context::ChapterContext, model, turn};
 
 /// A user message of the history and the model's answer to it: an earlier
 /// page's texts that have a translation, and those translations as the project
@@ -91,8 +91,13 @@ pub(crate) struct Conversation {
     /// The tokens the provider counted for the last request, and rig's
     /// estimate of them, which undercounts Japanese and Chinese.
     counted: Option<(u64, u64)>,
-    /// A hosted model, connected for its first page, and its reference.
-    hosted: Option<(String, DynModel<Completion>)>,
+    /// A hosted model, connected for its first page, and its reference, with
+    /// whether it reads images, which a text-only summary doesn't.
+    hosted: Option<(String, bool, DynModel<Completion>)>,
+    /// The chapter's summary in its source language, with the fingerprint
+    /// of the source text it was read from, for the pages after the first
+    /// to reuse while the text stands.
+    pub(super) chapter_context: Option<ChapterContext>,
 }
 
 impl Conversation {
@@ -101,13 +106,25 @@ impl Conversation {
         &mut self,
         config: &TranslatorConfig,
     ) -> anyhow::Result<DynModel<Completion>> {
-        if let Some((reference, model)) = &self.hosted
-            && *reference == config.model
+        self.hosted_model(&config.model, config.vision).await
+    }
+
+    /// The hosted model `reference` names, connected for its first page,
+    /// with whether it reads images; a chapter summary names its own
+    /// reference and reads text only.
+    pub(super) async fn hosted_model(
+        &mut self,
+        reference: &str,
+        images: bool,
+    ) -> anyhow::Result<DynModel<Completion>> {
+        if let Some((held, held_images, model)) = &self.hosted
+            && held == reference
+            && *held_images == images
         {
             return Ok(model.clone());
         }
-        let model = model::load(&config.model, config.vision).await?;
-        self.hosted = Some((config.model.clone(), model.clone()));
+        let model = model::load(reference, images).await?;
+        self.hosted = Some((reference.to_owned(), images, model.clone()));
         Ok(model)
     }
 

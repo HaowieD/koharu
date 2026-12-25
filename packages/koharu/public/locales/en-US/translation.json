@@ -590,7 +590,11 @@
         "reasoningDescription": "Use model reasoning during translation.",
         "targetLanguageDescription": "Choose the language to translate text into.",
         "vision": "Vision",
-        "visionDescription": "Feed page images to the LLM during translation."
+        "visionDescription": "Feed page images to the LLM during translation.",
+        "chapterContext": "Chapter context",
+        "chapterContextDescription": "Summarize the whole chapter in its source language before translating, so each page is translated with the plot and names in hand. The first page reads a little longer.",
+        "chapterContextModel": "Summary model",
+        "chapterContextModelDescription": "The model that writes the chapter summary. Leave it on the translator's model, or pick a general model, which summarizes better than a translation specialist."
       }
     },
     "providers": {

@@ -218,10 +218,12 @@ impl Task {
 }
 
 /// What a stage needs besides its pages: the run's settings, its painted
-/// area, and for a translation, its project's conversation.
+/// area, the run's pages in order for a translation's chapter context, and
+/// for a translation, its project's conversation.
 pub(crate) struct Inputs {
     pub(crate) config: Arc<PipelineConfig>,
     pub(crate) area: Option<Arc<inpaint::AreaWork>>,
+    pub(crate) pages: Vec<PageId>,
     pub(crate) conversation: Option<OwnedMutexGuard<translate::Conversation>>,
 }
 
@@ -236,7 +238,7 @@ pub(crate) async fn run(task: Task, inputs: Inputs) -> anyhow::Result<()> {
             let conversation = inputs
                 .conversation
                 .expect("a translation holds its conversation");
-            translate::translate(&task, config, conversation).await
+            translate::translate(&task, config, &inputs.pages, conversation).await
         }
     };
     match result {
@@ -277,12 +279,43 @@ pub(crate) fn key(stage: Stage, config: &PipelineConfig) -> Option<Key> {
     Some(Key { stage, name })
 }
 
+/// The model of Koharu's that writes a chapter's summary when chapter
+/// context is on, under a key of its own, so it loads beside the
+/// translator's; `None` for a hosted summary, which loads none.
+pub(crate) fn chapter_context_key(config: &PipelineConfig) -> Option<Key> {
+    let translator = &config.translator;
+    if !translator.chapter_context {
+        return None;
+    }
+    let reference = translator
+        .chapter_context_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|reference| !reference.is_empty())
+        .unwrap_or(&translator.model);
+    let (vendor, _) = reference.split_once('/')?;
+    if vendor != koharu_llm::KOHARU {
+        return None;
+    }
+    Some(Key {
+        stage: Stage::Translate,
+        name: format!("{reference} chapter context"),
+    })
+}
+
 /// Every model of Koharu's that `config` chooses, which a switch of settings
 /// keeps.
 pub(crate) fn chosen(config: &PipelineConfig) -> impl Iterator<Item = Key> + '_ {
-    Stage::VARIANTS
+    let mut keys: Vec<Key> = Stage::VARIANTS
         .iter()
         .filter_map(|&stage| key(stage, config))
+        .collect();
+    if let Some(summary) = chapter_context_key(config)
+        && !keys.contains(&summary)
+    {
+        keys.push(summary);
+    }
+    keys.into_iter()
 }
 
 /// A model's record of what it did, in C2PA's vocabulary.

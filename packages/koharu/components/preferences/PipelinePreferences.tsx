@@ -195,6 +195,7 @@ export function PipelinePreferences({
       >
         <TranslatorOptions
           value={translator}
+          models={models}
           onChange={(next) => onChange({ ...value, translator: next })}
         />
       </Stage>
@@ -304,9 +305,11 @@ function TranslatorModel({
  * which Koharu adds to its own fixed system prompt. */
 function TranslatorOptions({
   value,
+  models,
   onChange,
 }: {
   value: TranslatorConfig
+  models: Model[]
   onChange: (value: TranslatorConfig) => void
 }) {
   const { t, i18n } = useTranslation()
@@ -352,6 +355,36 @@ function TranslatorOptions({
           onChange={(target) => onChange({ ...value, target })}
         />
       </PreferenceRow>
+      <PreferenceRow
+        title={t('settings.pipeline.translator.chapterContext')}
+        description={t('settings.pipeline.translator.chapterContextDescription')}
+      >
+        <Switch
+          aria-label={t('settings.pipeline.translator.chapterContext')}
+          checked={value.chapter_context ?? false}
+          onCheckedChange={(chapter_context) => onChange({ ...value, chapter_context })}
+        />
+      </PreferenceRow>
+      {value.chapter_context && (
+        <PreferenceRow
+          title={t('settings.pipeline.translator.chapterContextModel')}
+          description={t('settings.pipeline.translator.chapterContextModelDescription')}
+        >
+          <TranslatorModel
+            value={value.chapter_context_model ?? value.model ?? ''}
+            models={models}
+            label={t('settings.pipeline.translator.chapterContextModel')}
+            onChange={(model) =>
+              onChange({
+                ...value,
+                // The translator's own model is the default, so naming it
+                // again is the same as leaving the field unset.
+                chapter_context_model: model === value.model ? null : model,
+              })
+            }
+          />
+        </PreferenceRow>
+      )}
       <PreferenceRow
         title={t('settings.pipeline.translator.instructions')}
         description={t('settings.pipeline.translator.instructionsDescription')}

@@ -590,7 +590,11 @@
         "reasoningDescription": "翻訳時にモデルの推論を使用します。",
         "targetLanguageDescription": "テキストの翻訳先言語を選択します。",
         "vision": "ビジョン",
-        "visionDescription": "翻訳時にページ画像をLLMへ入力します。"
+        "visionDescription": "翻訳時にページ画像をLLMへ入力します。",
+        "chapterContext": "章の文脈",
+        "chapterContextDescription": "翻訳の前に章全体を原文の言語で要約し、各ページをプロットや名前を把握した上で翻訳します。最初のページは少し長くかかります。",
+        "chapterContextModel": "要約モデル",
+        "chapterContextModelDescription": "章の要約を書くモデル。翻訳モデルと同じままでも、一般的なモデルの方が翻訳専用モデルより要約が得意です。"
       }
     },
     "providers": {

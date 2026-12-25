@@ -590,7 +590,11 @@
         "reasoningDescription": "翻译时使用模型推理。",
         "targetLanguageDescription": "选择文本要翻译成的语言。",
         "vision": "视觉",
-        "visionDescription": "翻译时将页面图像输入给 LLM。"
+        "visionDescription": "翻译时将页面图像输入给 LLM。",
+        "chapterContext": "章节上下文",
+        "chapterContextDescription": "在翻译之前先用原文语言概括整章，让每个页面都在了解剧情和名字的情况下翻译。第一页会稍慢一些。",
+        "chapterContextModel": "摘要模型",
+        "chapterContextModelDescription": "撰写章节摘要的模型。可以保持为翻译模型，也可以选择通用模型——通用模型比翻译专用模型更擅长摘要。"
       }
     },
     "providers": {
