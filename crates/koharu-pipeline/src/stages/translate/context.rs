@@ -11,7 +11,7 @@ use std::{
 };
 
 use anyhow::{Result, ensure};
-use icu_locale_core::{LanguageIdentifier, langid};
+use icu_locale_core::LanguageIdentifier;
 use indoc::formatdoc;
 use koharu_llm::rig::{completion::Message, driver::DynModel, operation::Completion};
 use koharu_scene::PageId;
@@ -314,7 +314,8 @@ mod tests {
 
     #[test]
     fn summary_prompt_writes_in_the_source_language_only() {
-        let prompt = summary_prompt(Some(&langid!("ja")), false).expect("CLDR names Japanese");
+        let prompt = summary_prompt(Some(&icu_locale_core::langid!("ja")), false)
+            .expect("CLDR names Japanese");
         assert!(prompt.contains("Japanese"));
         assert!(prompt.contains("do not translate it into any other language"));
         assert!(prompt.contains("in Japanese only"));
