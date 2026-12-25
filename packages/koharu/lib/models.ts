@@ -21,10 +21,21 @@ export const inpainters: Record<Inpainter, string> = {
 /** Off, then rig's portable reasoning levels, lowest first, as the settings write them. */
 export const REASONING = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 
+/** A reference without its quantization, as a local model keeps one after a colon
+ * (`koharu/muse-glimmer-1.5-30b:IQ4_XS`), which the list's references don't. */
+export function baseReference(reference: string): string {
+  return reference.split(':', 1)[0] ?? reference
+}
+
+/** Whether a listed model is the one a reference names, ignoring a quantization. */
+export function matchesReference(model: Model, reference: string | null | undefined): boolean {
+  return !!reference && baseReference(model.reference) === baseReference(reference)
+}
+
 /** A model's name, or its reference when the list doesn't have it. */
 export function modelName(models: Model[], reference: string | null | undefined): string {
   if (!reference) return ''
-  return models.find((model) => model.reference === reference)?.name ?? reference
+  return models.find((model) => matchesReference(model, reference))?.name ?? reference
 }
 
 /** A model's vendor, from its `vendor/model` reference. */

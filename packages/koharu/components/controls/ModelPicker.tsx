@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next'
 
 import { MenuPanel } from '@/components/controls/MenuPanel'
 import { PickerSearch } from '@/components/controls/PickerSearch'
+import { baseReference, matchesReference } from '@/lib/models'
 import { vendorName } from '@/lib/vendors'
 import type { Model } from '@koharu/ipc/protocol'
 import {
@@ -62,7 +63,7 @@ export function ModelPicker({
       open
       virtualized
       items={ordered}
-      value={ordered.find((model) => model.reference === value) ?? null}
+      value={ordered.find((model) => matchesReference(model, value)) ?? null}
       inputValue={query}
       readOnly={disabled}
       itemToStringLabel={(model) => model.name}
@@ -74,7 +75,17 @@ export function ModelPicker({
         )
       }}
       onInputValueChange={setQuery}
-      onValueChange={(model) => model && onSelect(model.reference)}
+      onValueChange={(model) => {
+        if (!model) return
+        // Keep the quantization the value names when re-picking the same
+        // model, so choosing it again doesn't reset it to the default.
+        const suffix = value?.split(':').slice(1).join(':')
+        onSelect(
+          suffix && baseReference(value ?? '') === model.reference
+            ? `${model.reference}:${suffix}`
+            : model.reference,
+        )
+      }}
       onItemHighlighted={(_, { reason, index }) => {
         if (reason === 'keyboard') list.current?.reveal(index)
       }}
@@ -128,7 +139,9 @@ function ModelList({
       ),
     [matches],
   )
-  const current = rows.findIndex((row) => 'model' in row && row.model.reference === selected)
+  const current = rows.findIndex(
+    (row) => 'model' in row && matchesReference(row.model, selected),
+  )
   const viewport = useRef<HTMLDivElement>(null)
   const virtualizer = useVirtualizer({
     count: rows.length,
